@@ -34,7 +34,9 @@ func runTests(m *testing.M) int {
 
 	log.SetOutput(io.Discard)
 	config.Config.DBFile = filepath.Join(dir, "sreader.db")
-	feed.InitDB()
+	if err := feed.InitDB(); err != nil {
+		log.Fatalln("Failed to load database:", err.Error())
+	}
 	defer feed.CloseDB()
 
 	return m.Run()
@@ -291,10 +293,13 @@ func TestOpenLinks(t *testing.T) {
 
 	expectLinks := func(m model, want string) {
 		t.Helper()
-		press(m, "o")
-		expectOpened(t, browserOut, want)
-		press(m, "v")
-		expectOpened(t, playerOut, want)
+		for key, out := range map[string]string{"o": browserOut, "v": playerOut} {
+			_, cmd := m.Update(keyMsg(key))
+			if msgs := runCmd(cmd); len(msgs) != 1 || msgs[0] != nil {
+				t.Errorf("%s: unexpected messages %v", key, msgs)
+			}
+			expectOpened(t, out, want)
+		}
 	}
 
 	m := newTestModel(makeFeeds(30, 30), 80, 24)
@@ -726,6 +731,114 @@ func TestSyncStatusIsOneLine(t *testing.T) {
 		}
 		if width == 80 && !strings.HasPrefix(line, "sreader: sync failed: bad]0;PWNED feed https://ex?mple.com/31m x y") {
 			t.Errorf("unexpected status %q", line)
+		}
+	}
+}
+
+func TestOpenFails(t *testing.T) {
+	saveConfig(t)
+	config.Config.Browser = filepath.Join(t.TempDir(), "browser")
+	if err := os.WriteFile(config.Config.Browser, []byte("#!/bin/sh\nexit 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	m := press(newTestModel(makeFeeds(1, 1), 80, 24), "l")
+	_, cmd := m.Update(keyMsg("o"))
+	msgs := runCmd(cmd)
+	if len(msgs) != 1 {
+		t.Fatalf("got messages %v", msgs)
+	}
+	m = send(m, msgs[0])
+	expectView(t, m, "sreader: failed to open: browser: exit status 3")
+}
+
+func TestFilterKey(t *testing.T) {
+	saveConfig(t)
+	for _, key := range []string{"/", "f"} {
+		config.Config.FilterKey = key
+		m := press(newTestModel(makeFeeds(30, 3), 80, 24), key)
+		if !m.filtering() {
+			t.Fatalf("%s does not open the filter", key)
+		}
+
+		// All items are shown until something is typed
+		expectView(t, m, "feed01")
+
+		// The filter can start with the filter key
+		for _, c := range key + "eed22" {
+			m = press(m, string(c))
+		}
+		if got := m.feedList.FilterValue(); got != key+"eed22" || !m.filtering() {
+			t.Errorf("filter is %q, want %q", got, key+"eed22")
+		}
+	}
+
+	// The default key does nothing when rebound, neither does an empty one
+	for _, key := range []string{"f", ""} {
+		config.Config.FilterKey = key
+		m := newTestModel(makeFeeds(30, 3), 80, 24)
+		if m = press(m, "/"); m.filtering() {
+			t.Errorf("/ opens the filter when FilterKey is %q", key)
+		}
+		press(m, "l", "l", key, "/")
+	}
+}
+
+func TestSelectionKeptWhenClearingFilter(t *testing.T) {
+	m := press(newTestModel(makeFeeds(30, 30), 80, 24), "/", "feed2", "enter")
+	m = pressTimes(m, "j", 3)
+	selected := selectedTitle(m.feedList)
+	expectSelected(t, press(m, "esc").feedList, selected)
+
+	m = pressTimes(press(m, "l"), "j", 17)
+	expectSelected(t, press(m, "/", "esc").entryList, selectedTitle(m.entryList))
+	expectView(t, press(m, "/"), selectedTitle(m.entryList))
+
+	// Typing goes to the first match
+	m = press(m, "/", "-2")
+	expectView(t, m, selectedTitle(m.entryList))
+	if m.entryList.Index() != 0 {
+		t.Errorf("match %d is selected, want the first", m.entryList.Index())
+	}
+}
+
+func TestKeysInOneMessage(t *testing.T) {
+	m := newTestModel(makeFeeds(30, 30), 80, 24)
+	m = send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("jjjljj")})
+	expectSelected(t, m.feedList, "feed04")
+	expectSelected(t, m.entryList, "entry04-03")
+
+	m = press(send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h/feed22")}), "enter")
+	expectSelected(t, m.feedList, "feed22")
+
+	// Pasted text is not a series of keys
+	m = send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("lq"), Paste: true})
+	if m.view != feedListView {
+		t.Error("pasted text was handled as keys")
+	}
+}
+
+func TestTextWrappedOnResize(t *testing.T) {
+	feeds := makeFeeds(1, 1)
+	feeds[0].Entries[0].Content = strings.Repeat("word ", 100) + "end"
+	m := press(newTestModel(feeds, 120, 40), "l", "l")
+	m = send(m, tea.WindowSizeMsg{Width: 40, Height: 40})
+	expectView(t, m, "end")
+	if n := strings.Count(m.View(), "word"); n != 100 {
+		t.Errorf("%d words visible, want 100", n)
+	}
+}
+
+// Markup in the text of an entry, such as in a code sample, is not HTML
+func TestEscapedMarkup(t *testing.T) {
+	for in, want := range map[string]string{
+		"<p>Use <code>&lt;div&gt;</code> or &lt;b&gt; &amp;amp; a &lt; b</p>": "Use `<div>` or <b> &amp; a < b",
+		"<code>&amp;lt;</code> is &lt;":                                       "`&lt;` is <",
+		"snake_case &amp; *x*":                                                "snake_case & *x*",
+		"&amp;#27;[31m":                                                       "&#27;[31m",
+	} {
+		if got := htmlTruncate(in, 80); got != want {
+			t.Errorf("htmlTruncate(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
