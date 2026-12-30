@@ -85,6 +85,70 @@ const (
 	defaultBrowser string = "firefox"
 )
 
+// Configuration file written on the first run
+// Values that depend on environment variables are commented out, so that the
+// environment is still used unless the user overrides it.
+const defaultConfFileContents string = `# sreader config
+
+# URL list (REQUIRED)
+URLs = [
+    # "https://example.com/rss.xml",
+]
+
+#############
+### PATHS ###
+#############
+
+# These default to $XDG_DATA_HOME/sreader if $XDG_DATA_HOME is set
+# DBFile = "~/.local/share/sreader/sreader.db"
+# LogFile = "~/.local/share/sreader/sreader.log"
+# TmpDir = "~/.local/share/sreader"
+
+##############
+### COLORS ###
+##############
+
+# These colors are used for the text and background of the entire viewport
+FG = "#FFFFFF" # White
+BG = "#000000" # Black
+
+# Title colors for lists
+TitleFG = "#000000" # Black
+TitleBG = "#FFFFFF" # White
+SelectedTitleFG = "#000000" # Black
+SelectedTitleBG = "#7FB685" # Light green
+
+# Description colors for lists
+DescFG = "#000000" # Black
+DescBG = "#FFFFFF" # White
+SelectedDescFG = "#000000" # Black
+SelectedDescBG = "#7FB685" # Light green
+
+####################
+### KEY BINDINGS ###
+####################
+
+UpKey = "k" # Move up
+DownKey = "j" # Move down
+LeftKey = "h" # Go back to the previous view
+RightKey = "l" # Open the selected item
+BottomKey = "G" # Go to the end of the list
+TopKey = "g" # Go to the start of the list
+QuitKey = "q" # Quit the application
+SyncKey = "r" # Sync feeds
+BrowserKey = "o" # Open the selected entry in Browser
+PlayerKey = "v" # Play the selected entry in Player
+FilterKey = "/" # Search/filter the current view
+
+#############################
+### EXTERNAL APPLICATIONS ###
+#############################
+
+# These default to $PLAYER and $BROWSER if set
+# Player = "mpv" # Media player
+# Browser = "firefox" # Web browser
+`
+
 // Defaults
 var (
 	Config *SreaderConfig = &SreaderConfig{
@@ -167,8 +231,8 @@ func LoadConfig(path string) {
 		}
 	}
 
-	if Config.URLs == nil {
-		log.Fatalln("No URLs in configuration.")
+	if len(Config.URLs) == 0 {
+		log.Fatalln("No URLs in configuration. Please add your RSS feed URLs to", path)
 	}
 
 	// Expand tilde in paths
@@ -197,7 +261,7 @@ func WriteDefaultConfig(path string) {
 	defer file.Close()
 
 	// Write default configuration to file
-	if err := toml.NewEncoder(file).Encode(Config); err != nil {
+	if _, err := file.WriteString(defaultConfFileContents); err != nil {
 		log.Fatalln("Failed to write default configuration:", err.Error())
 	}
 
