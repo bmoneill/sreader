@@ -13,13 +13,18 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
+	"unicode"
 
 	"github.com/bmoneill/sreader/config"
 	"github.com/mmcdole/gofeed"
 )
+
+// Matches numeric character references (e.g. "&#27;")
+var charRefRegex = regexp.MustCompile(`&#([0-9]+|[xX][0-9a-fA-F]+);?`)
 
 // Open URL in web browser
 func OpenInBrowser(url string, browser string) error {
@@ -112,19 +117,32 @@ func Sync() {
 	log.Println("Done.")
 }
 
-// Unescape HTML entities and convert to ASCII
+// Unescape HTML entities and remove control characters
 func formatHTMLString(s string) string {
-	s = html.UnescapeString(s)
+	return stripControl(html.UnescapeString(s))
+}
 
-	ascii := make([]rune, 0, len(s))
-	for _, r := range s {
-		if r < 128 {
-			ascii = append(ascii, r)
-		} else {
-			ascii = append(ascii, ' ')
+// Remove control characters other than newline and tab, so that feeds cannot send escape
+// sequences to the terminal. The UI unescapes HTML once more when it renders an entry, so
+// character references to control characters are replaced too.
+func stripControl(s string) string {
+	s = removeControl(s)
+	return charRefRegex.ReplaceAllStringFunc(s, func(ref string) string {
+		if removeControl(html.UnescapeString(ref)) == "" {
+			return " "
 		}
-	}
-	return string(ascii)
+		return ref
+	})
+}
+
+// Remove literal control characters other than newline and tab
+func removeControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // Generate temporary filename for a given URL
@@ -150,7 +168,7 @@ func loadRSSFeed(url string) *gofeed.Feed {
 		return nil
 	}
 
-	// Unescape HTML entities and convert to ASCII
+	// Unescape HTML entities and remove control characters
 	feed.Description = formatHTMLString(feed.Description)
 	feed.Title = formatHTMLString(feed.Title)
 
@@ -161,6 +179,7 @@ func loadRSSFeed(url string) *gofeed.Feed {
 		item.Title = formatHTMLString(item.Title)
 		item.Description = formatHTMLString(item.Description)
 		item.Content = formatHTMLString(item.Content)
+		item.Link = removeControl(item.Link)
 	}
 
 	os.Remove(filename) // Clean up temporary file
