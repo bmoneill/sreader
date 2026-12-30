@@ -38,12 +38,23 @@ sreader [-c configfile] [-s]
 
 ## Installation
 
+### Requirements
+
+- Go 1.24.4 or later
+- A C compiler (e.g. `gcc`) and cgo enabled, needed by
+  [go-sqlite3](https://github.com/mattn/go-sqlite3)
+
+Without cgo, sreader still builds but exits on startup. Go disables cgo if
+`CGO_ENABLED=0` is set or no C compiler is found.
+
 ### Linux
 
 ```shell
 go install github.com/bmoneill/sreader@latest
-$GOPATH/bin/sreader
+$(go env GOPATH)/bin/sreader
 ```
+
+If `$GOBIN` is set, sreader is installed to `$GOBIN/sreader` instead.
 
 ## Keybindings
 
