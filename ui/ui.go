@@ -29,10 +29,10 @@ var (
 )
 
 type feedItem struct {
+	id    int64
 	title string
 	desc  string
-	link  string
-	date  string
+	entry *feed.Entry // nil if the item is a feed
 }
 
 func (f feedItem) Title() string       { return f.title }
@@ -45,6 +45,8 @@ type model struct {
 	feedList  list.Model
 	entryList list.Model
 	entry     viewport.Model
+	openFeed  int64       // ID of the feed shown in entryList
+	openEntry *feed.Entry // Entry shown in entry
 	width     int
 	height    int
 }
@@ -60,14 +62,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case syncDoneMsg:
-		m.feeds = msg.feeds
-		// Update current visible list based on current view
-		switch m.view {
-		case feedListView:
-			m.updateFeedList()
-		case entryListView:
-			m.updateEntryList()
-		}
+		m.setFeeds(msg.feeds)
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.feedList.SetSize(msg.Width, msg.Height)
@@ -94,15 +89,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.updateEntryList()
 				m.view = entryListView
 			}
+			return m, nil
 		case config.Config.RightKey:
 			switch m.view {
 			case feedListView:
-				m.updateEntryList()
-				m.view = entryListView
+				if item, ok := m.feedList.SelectedItem().(feedItem); ok {
+					m.enterFeed(item.id)
+				}
 			case entryListView:
-				m.updateEntryView()
-				m.view = entryView
+				if entry := m.selectedEntry(); entry != nil {
+					m.enterEntry(entry)
+				}
 			}
+			return m, nil
 		case config.Config.DownKey:
 			switch m.view {
 			case feedListView:
@@ -129,15 +128,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return syncDoneMsg{feeds: feed.GetFeeds(), err: nil}
 			}
 		case config.Config.BrowserKey:
-			if m.view == entryListView || m.view == entryView {
-				link := m.feeds[m.feedList.Cursor()].Entries[m.entryList.Cursor()].URL
-				feed.OpenInBrowser(link, config.Config.Browser)
+			if entry := m.selectedEntry(); entry != nil {
+				feed.OpenInBrowser(entry.URL, config.Config.Browser)
 			}
 			return m, nil
 		case config.Config.PlayerKey:
-			if m.view == entryListView || m.view == entryView {
-				link := m.feeds[m.feedList.Cursor()].Entries[m.entryList.Cursor()].URL
-				feed.OpenInPlayer(link, config.Config.Player)
+			if entry := m.selectedEntry(); entry != nil {
+				feed.OpenInPlayer(entry.URL, config.Config.Player)
 			}
 			return m, nil
 		case config.Config.FilterKey:
@@ -205,6 +202,11 @@ func (m model) View() string {
 
 // Initializes the UI with the given feeds and configuration.
 func Init(feeds []*feed.Feed) *tea.Program {
+	return tea.NewProgram(initModel(feeds), tea.WithAltScreen())
+}
+
+// Loads the styles and initializes the model with them
+func initModel(feeds []*feed.Feed) model {
 	width, height := 500, 24 // width set to 500, hopefully enough for most screens
 
 	// Styles
@@ -252,7 +254,7 @@ func Init(feeds []*feed.Feed) *tea.Program {
 		Foreground(fg).
 		Background(bg).
 		Width(width)
-	return tea.NewProgram(m, tea.WithAltScreen())
+	return m
 }
 
 func (m model) Init() tea.Cmd {
@@ -311,36 +313,27 @@ func htmlTruncate(content string, width int) string {
 
 // Initializes the model
 func newModel(feeds []*feed.Feed, width, height int) model {
-	feedItems := make([]list.Item, len(feeds))
-	for i, f := range feeds {
-		feedItems[i] = feedItem{title: f.Title, desc: f.Description, link: f.URL}
-	}
-
-	feedList := list.New(feedItems, list.NewDefaultDelegate(), width, height)
+	feedList := list.New(nil, list.NewDefaultDelegate(), width, height)
 	feedList.Title = "Feeds"
 
-	entryItems := []list.Item{}
-	entryList := list.New(entryItems, list.NewDefaultDelegate(), width, height)
+	entryList := list.New(nil, list.NewDefaultDelegate(), width, height)
 	entryList.Title = "Entries"
 
 	// Hide duplicated keybind help strings (we implement our own)
 	feedList.SetShowHelp(false)
 	entryList.SetShowHelp(false)
 
-	vp := viewport.New(width, height)
-	if len(feeds) > 0 && len(feeds[0].Entries) > 0 {
-		vp.SetContent(feeds[0].Entries[0].Content)
-	}
-
-	return model{
+	m := model{
 		feeds:     feeds,
 		view:      feedListView,
 		feedList:  feedList,
 		entryList: entryList,
-		entry:     vp,
+		entry:     viewport.New(width, height),
 		width:     width,
 		height:    height,
 	}
+	m.updateFeedList()
+	return m
 }
 
 func setKeyBinds(l *list.Model) {
@@ -354,55 +347,125 @@ func setKeyBinds(l *list.Model) {
 	l.KeyMap.GoToEnd.SetKeys(config.Config.BottomKey)
 }
 
-// In entryList, updates the list of entries based on the currently selected feed.
+// Replaces the items of a list, keeping the filter and the selected item
+func setItems(l *list.Model, items []list.Item) {
+	index := l.Index()
+	selected, _ := l.SelectedItem().(feedItem)
+
+	if cmd := l.SetItems(items); cmd != nil {
+		// Filter now, as the selected item has to be found in the result
+		*l, _ = l.Update(cmd())
+	}
+	l.SetDelegate(listDelegate) // Also updates the number of pages
+
+	visible := l.VisibleItems()
+	index = max(0, min(index, len(visible)-1))
+	for i, item := range visible {
+		if item.(feedItem).id == selected.id {
+			index = i
+			break
+		}
+	}
+	l.Select(index)
+}
+
+// Returns the feed with the given ID, or nil if there is none
+func (m model) findFeed(id int64) *feed.Feed {
+	for _, f := range m.feeds {
+		if f.ID == id {
+			return f
+		}
+	}
+	return nil
+}
+
+// Returns the entry selected in entryList or shown in entryView, or nil if there is none
+func (m model) selectedEntry() *feed.Entry {
+	switch m.view {
+	case entryListView:
+		if item, ok := m.entryList.SelectedItem().(feedItem); ok {
+			return item.entry
+		}
+	case entryView:
+		return m.openEntry
+	}
+	return nil
+}
+
+// Switches to the list of entries of a feed
+func (m *model) enterFeed(id int64) {
+	if id != m.openFeed {
+		m.openFeed = id
+		m.entryList.ResetFilter()
+		m.entryList.ResetSelected()
+	}
+	m.updateEntryList()
+	m.view = entryListView
+}
+
+// Switches to the content of an entry
+func (m *model) enterEntry(entry *feed.Entry) {
+	m.openEntry = entry
+	m.updateEntryView()
+	m.entry.GotoTop()
+	m.view = entryView
+}
+
+// Replaces the feeds after a sync, staying on the same feed and entry
+func (m *model) setFeeds(feeds []*feed.Feed) {
+	m.feeds = feeds
+	for _, f := range m.feeds {
+		for _, entry := range f.Entries {
+			if m.view == entryView && entry.ID == m.openEntry.ID {
+				m.openEntry = entry
+				m.updateEntryView()
+			}
+		}
+	}
+
+	m.updateFeedList()
+	m.updateEntryList()
+}
+
+// In entryList, updates the list of entries based on the currently open feed.
 func (m *model) updateEntryList() {
+	f := m.findFeed(m.openFeed)
+	if f == nil {
+		return
+	}
+
 	entryItems := []list.Item{}
-
-	if len(m.feeds) == 0 {
-		m.entryList.SetItems(entryItems)
-		return
-	}
-	feedIdx := m.feedList.Cursor()
-
-	if feedIdx < 0 || feedIdx >= len(m.feeds) {
-		m.entryList.SetItems(entryItems)
-		return
-	}
-
-	for _, item := range m.feeds[feedIdx].Entries {
+	for _, item := range f.Entries {
 		entryItems = append(entryItems, feedItem{
+			id:    item.ID,
 			title: item.Title,
-			link:  item.URL,
 			desc:  htmlTruncate(item.Description, m.width-2),
+			entry: item,
 		})
 	}
 
-	m.entryList.SetItems(entryItems)
-	m.entryList.SetDelegate(listDelegate)
+	setItems(&m.entryList, entryItems)
 }
 
-// In entryView, updates the viewport with the content of the currently selected entry.
+// In entryView, updates the viewport with the content of the currently open entry.
 func (m *model) updateEntryView() {
-	// Set the content to the selected entry's content
-	content := "\nDate: " + m.feeds[m.feedList.Cursor()].Entries[m.entryList.Cursor()].DatePublished
-	content += "\nLink: " + m.feeds[m.feedList.Cursor()].Entries[m.entryList.Cursor()].URL
-	content += "\n\n" + htmlTruncate(m.feeds[m.feedList.Cursor()].Entries[m.entryList.Cursor()].Description, m.width-2)
-	content += "\n\n" + htmlTruncate(m.feeds[m.feedList.Cursor()].Entries[m.entryList.Cursor()].Content, m.width-2)
+	content := "\nDate: " + m.openEntry.DatePublished
+	content += "\nLink: " + m.openEntry.URL
+	content += "\n\n" + htmlTruncate(m.openEntry.Description, m.width-2)
+	content += "\n\n" + htmlTruncate(m.openEntry.Content, m.width-2)
 	m.entry.SetContent(content)
-	m.entry.GotoTop()
 }
 
+// In feedList, updates the list of feeds.
 func (m *model) updateFeedList() {
 	feedItems := []list.Item{}
 	for _, f := range m.feeds {
 		feedItems = append(feedItems, feedItem{
+			id:    f.ID,
 			title: f.Title,
 			desc:  f.Description,
-			link:  f.URL,
 		})
 	}
 
-	m.feedList.SetItems(feedItems)
-	m.feedList.SetDelegate(listDelegate)
-	m.feedList.Select(0)
+	setItems(&m.feedList, feedItems)
 }
