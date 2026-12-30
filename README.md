@@ -17,6 +17,7 @@
 - [Keybindings](#keybindings)
 - [Configuration](#configuration)
 - [Screenshots](#screenshots)
+- [Roadmap](#roadmap)
 - [Bugs](#bugs)
 - [License](#license)
 
@@ -38,12 +39,23 @@ sreader [-c configfile] [-s]
 
 ## Installation
 
+### Requirements
+
+- Go 1.24.4 or later
+- A C compiler (e.g. `gcc`) and cgo enabled, needed by
+  [go-sqlite3](https://github.com/mattn/go-sqlite3)
+
+Without cgo, sreader still builds but exits on startup. Go disables cgo if
+`CGO_ENABLED=0` is set or no C compiler is found.
+
 ### Linux
 
 ```shell
 go install github.com/bmoneill/sreader@latest
-$GOPATH/bin/sreader
+$(go env GOPATH)/bin/sreader
 ```
+
+If `$GOBIN` is set, sreader is installed to `$GOBIN/sreader` instead.
 
 ## Keybindings
 
@@ -76,7 +88,7 @@ sreader will also use `$BROWSER` and `$PLAYER` environment variables if not
 overridden by your configuration file.
 
 If `$XDG_CONFIG_HOME` is set, sreader will load config files at
-`$XDG_CONFIG_HOME/sreader/sreader.toml` by default.
+`$XDG_CONFIG_HOME/sreader/config.toml` by default.
 
 If `$XDG_DATA_HOME` is set (and these paths are not overridden in your
 configuration file), sreader will default to the following paths:
@@ -98,6 +110,11 @@ configuration file), sreader will default to the following paths:
 ### Entry view
 
 ![entryview](https://oneill.sh/img/sreader-entryview.png)
+
+## Roadmap
+
+- [ ] Meta-feeds: Combine entries from multiple feeds in one list (not started)
+- [ ] Podcast support: Play audio attached to feed entries (not started)
 
 ## Bugs
 
