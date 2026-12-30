@@ -1,8 +1,11 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/BurntSushi/toml"
 )
@@ -151,8 +154,11 @@ func LoadConfig(path string) {
 	if path != "" {
 		path = ExpandHome(path)
 		file, err := os.Open(path)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			WriteDefaultConfig(path)
+		}
+		if err != nil {
+			log.Fatalln("Failed to open configuration file:", err.Error())
 		}
 		defer file.Close()
 		_, err = toml.NewDecoder(file).Decode(Config)
@@ -176,8 +182,15 @@ func LoadConfig(path string) {
 	os.MkdirAll(Config.TmpDir, 0700)
 }
 
+// Write the default configuration file and exit
+// An existing file is never overwritten.
 func WriteDefaultConfig(path string) {
-	file, err := os.Create(ExpandHome(path))
+	path = ExpandHome(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		log.Fatalln("Failed to create configuration directory:", err.Error())
+	}
+
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatalln("Failed to create configuration file:", err.Error())
 	}
