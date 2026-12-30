@@ -97,8 +97,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = min(msg.Width, maxWidth), msg.Height
 		m.updateSize()
 	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+
 		// Let bubbletea handle filtering
 		if m.entryList.FilterState() == list.Filtering || m.feedList.FilterState() == list.Filtering {
+			break
+		}
+
+		// Clear the filter before handling other uses of esc
+		if msg.String() == "esc" && (m.view == feedListView && m.feedList.IsFiltered() ||
+			m.view == entryListView && m.entryList.IsFiltered()) {
 			break
 		}
 
@@ -398,6 +408,9 @@ func newModel(feeds []*feed.Feed, width, height int) model {
 }
 
 func setKeyBinds(l *list.Model) {
+	// We handle quitting ourselves
+	l.DisableQuitKeybindings()
+
 	// Unused binds
 	l.KeyMap.NextPage.Unbind()
 	l.KeyMap.PrevPage.Unbind()
