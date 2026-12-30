@@ -13,7 +13,6 @@ URLs = [
 
 DBFile = "~/.local/share/sreader/sreader.db"
 LogFile = "~/.local/share/sreader/sreader.log"
-TmpDir = "~/.local/share/sreader"
 
 ##############
 ### COLORS ###

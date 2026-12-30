@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -16,7 +17,6 @@ type SreaderConfig struct {
 	// Paths
 	DBFile  string
 	LogFile string
-	TmpDir  string
 
 	// Colors
 	BG              string
@@ -53,7 +53,6 @@ const (
 	DefaultConfFile string = "~/.config/sreader/config.toml"
 	defaultDBFile   string = "~/.local/share/sreader/sreader.db"
 	defaultLogFile  string = "~/.local/share/sreader/sreader.log"
-	defaultTmpDir   string = "~/.local/share/sreader"
 
 	// Default colors
 	defaultBG              string = "#000000"
@@ -102,7 +101,6 @@ URLs = [
 # These default to $XDG_DATA_HOME/sreader if $XDG_DATA_HOME is set
 # DBFile = "~/.local/share/sreader/sreader.db"
 # LogFile = "~/.local/share/sreader/sreader.log"
-# TmpDir = "~/.local/share/sreader"
 
 ##############
 ### COLORS ###
@@ -157,7 +155,6 @@ var (
 		// Paths
 		DBFile:  defaultDBFile,
 		LogFile: defaultLogFile,
-		TmpDir:  defaultTmpDir,
 
 		// Colors
 		BG:              defaultBG,
@@ -190,11 +187,9 @@ var (
 	}
 )
 
+// Expand "~" and "~/" at the start of a path to the home directory
 func ExpandHome(path string) string {
-	if path == "" {
-		return ""
-	}
-	if path[0] == '~' {
+	if path == "~" || strings.HasPrefix(path, "~/") {
 		return os.Getenv("HOME") + path[1:]
 	}
 	return path
@@ -211,7 +206,6 @@ func LoadConfig(path string) {
 	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
 		Config.DBFile = dataHome + "/sreader/sreader.db"
 		Config.LogFile = dataHome + "/sreader/sreader.log"
-		Config.TmpDir = dataHome + "/sreader"
 	}
 
 	// Load config file
@@ -225,9 +219,15 @@ func LoadConfig(path string) {
 			log.Fatalln("Failed to open configuration file:", err.Error())
 		}
 		defer file.Close()
-		_, err = toml.NewDecoder(file).Decode(Config)
+		meta, err := toml.NewDecoder(file).Decode(Config)
 		if err != nil {
 			log.Fatalln("Failed to parse configuration file:", err.Error())
+		}
+		for _, key := range meta.Undecoded() {
+			// TmpDir was used by older versions, which wrote it to new configuration files
+			if !strings.EqualFold(key.String(), "TmpDir") {
+				log.Println("Unknown option in configuration file:", key.String())
+			}
 		}
 	}
 
@@ -238,10 +238,9 @@ func LoadConfig(path string) {
 	// Expand tilde in paths
 	Config.DBFile = ExpandHome(Config.DBFile)
 	Config.LogFile = ExpandHome(Config.LogFile)
-	Config.TmpDir = ExpandHome(Config.TmpDir)
 
 	// Make directories if non-existent
-	for _, dir := range []string{filepath.Dir(Config.DBFile), filepath.Dir(Config.LogFile), Config.TmpDir} {
+	for _, dir := range []string{filepath.Dir(Config.DBFile), filepath.Dir(Config.LogFile)} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			log.Fatalln("Failed to create directory:", err.Error())
 		}
