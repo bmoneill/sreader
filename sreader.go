@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
 
@@ -33,8 +34,12 @@ func main() {
 
 	// sync and quit if called with "-s" flag
 	if *syncFlag {
-		feed.Sync()
+		err := feed.Sync()
 		feed.CloseDB()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "sreader:", err.Error())
+			os.Exit(1)
+		}
 		return
 	}
 
