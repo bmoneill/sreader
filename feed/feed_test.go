@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -201,8 +202,10 @@ func TestOpenURL(t *testing.T) {
 				t.Errorf("%s: %q was accepted", name, url)
 			}
 		}
-		if err := open("http://example.com/", "sreader-no-such-program"); err == nil {
-			t.Errorf("%s: no error for a missing program", name)
+		for _, program := range []string{"sreader-no-such-program", "false"} {
+			if err := open("http://example.com/", program); err == nil {
+				t.Errorf("%s: no error for %s", name, program)
+			}
 		}
 		if _, err := os.Stat(out); err == nil {
 			t.Fatalf("%s: program was run", name)
@@ -212,14 +215,63 @@ func TestOpenURL(t *testing.T) {
 		if err := open(url, "stub"); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		var got []byte
-		for i := 0; i < 500 && got == nil; i++ {
-			time.Sleep(10 * time.Millisecond)
-			got, _ = os.ReadFile(out)
-		}
+		got, _ := os.ReadFile(out)
 		if strings.TrimSpace(string(got)) != url {
 			t.Errorf("%s: program was run with %q", name, got)
 		}
 		os.Remove(out)
+	}
+}
+
+func TestFeedSizeLimit(t *testing.T) {
+	body := rss(`<item><title>a</title></item>`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+	defer server.Close()
+	setup(t, server.URL)
+
+	oldSize := maxFeedSize
+	defer func() { maxFeedSize = oldSize }()
+	maxFeedSize = int64(len(body)) - 1
+	if err := Sync(); err == nil || len(GetFeeds()) != 0 {
+		t.Errorf("feed over the limit was stored: %v", err)
+	}
+	maxFeedSize++
+	if err := Sync(); err != nil || len(GetFeeds()) != 1 {
+		t.Errorf("feed at the limit was not stored: %v", err)
+	}
+}
+
+func TestConcurrentRequestLimit(t *testing.T) {
+	var active, most atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for old := most.Load(); n > old && !most.CompareAndSwap(old, n); old = most.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		fmt.Fprint(w, rss(""))
+	}))
+	defer server.Close()
+
+	var urls []string
+	for i := 0; i < 3*maxConcurrentRequests; i++ {
+		urls = append(urls, fmt.Sprintf("%s/%d", server.URL, i))
+	}
+	setup(t, urls...)
+	if err := Sync(); err != nil {
+		t.Error(err)
+	}
+	if n := most.Load(); n > maxConcurrentRequests || n < 2 {
+		t.Errorf("%d concurrent requests, want at most %d", n, maxConcurrentRequests)
+	}
+}
+
+// Descriptions and content are HTML, which the UI unescapes
+func TestEscapedMarkupIsKept(t *testing.T) {
+	const text = "<code>&lt;div&gt;</code>"
+	f := parse(t, `<item><title>a &amp;amp; b</title><description><![CDATA[`+text+`]]></description>
+		<content:encoded><![CDATA[`+text+`]]></content:encoded></item>`)
+	if item := f.Items[0]; item.Title != "a & b" || item.Description != text || item.Content != text {
+		t.Errorf("got %q, %q, %q", item.Title, item.Description, item.Content)
 	}
 }

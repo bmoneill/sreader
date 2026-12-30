@@ -4,6 +4,7 @@ import (
 	"crypto/sha1"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"sort"
 	"time"
@@ -34,9 +35,9 @@ type Feed struct {
 var conn *sql.DB
 
 // Adds an entry to the database, or updates it if it already exists.
-// guid is the value returned by getGUID. uniqueLink is whether no other item in the feed has
-// the same link.
-func AddEntry(tx *sql.Tx, feedID int64, item *gofeed.Item, guid string, uniqueLink bool) error {
+// guid is the item's GUID, or fallback if it has none. fallback is the value returned by
+// getFallbackGUID. uniqueLink is whether no other item in the feed has the same link.
+func AddEntry(tx *sql.Tx, feedID int64, item *gofeed.Item, guid, fallback string, uniqueLink bool) error {
 	published := item.PublishedParsed
 	if published == nil {
 		published = item.UpdatedParsed
@@ -47,9 +48,11 @@ func AddEntry(tx *sql.Tx, feedID int64, item *gofeed.Item, guid string, uniqueLi
 		oldDate = published.Format(time.RFC822)
 	}
 
-	// Check if the entry already exists
+	// Check if the entry already exists. It has the fallback if the feed had no GUIDs before.
 	var id int64
-	err := tx.QueryRow("SELECT id FROM entries WHERE feed_id = ? AND guid = ? AND guid != ''", feedID, guid).Scan(&id)
+	err := tx.QueryRow(`SELECT id FROM entries
+		WHERE feed_id = ? AND guid IN (?, ?) AND guid != ''
+		ORDER BY guid = ? DESC LIMIT 1`, feedID, guid, fallback, guid).Scan(&id)
 	if err == sql.ErrNoRows {
 		// Entries stored by older versions have no GUID and an RFC822 date
 		err = tx.QueryRow(`SELECT id FROM entries
@@ -126,13 +129,17 @@ func AddFeed(feed *gofeed.Feed, etag, lastModified string) error {
 	seen := map[string]bool{}
 	for _, item := range feed.Items {
 		uniqueLink := item.Link != "" && links[item.Link] == 1
-		guid := getGUID(item, uniqueLink)
+		fallback := getFallbackGUID(item, uniqueLink)
+		guid := item.GUID
+		if guid == "" {
+			guid = fallback
+		}
 		if seen[guid] {
 			continue // Same item listed twice
 		}
 		seen[guid] = true
 
-		if err = AddEntry(tx, id, item, guid, uniqueLink); err != nil {
+		if err = AddEntry(tx, id, item, guid, fallback, uniqueLink); err != nil {
 			return err
 		}
 	}
@@ -144,12 +151,9 @@ func AddFeed(feed *gofeed.Feed, etag, lastModified string) error {
 	return nil
 }
 
-// Get a string that identifies an item within its feed. This is its GUID if it has one, or its
-// link if no other item has the same one, or else a hash of the item.
-func getGUID(item *gofeed.Item, uniqueLink bool) string {
-	if item.GUID != "" {
-		return item.GUID
-	}
+// Get a string that identifies an item without a GUID within its feed. This is its link if no
+// other item has the same one, or else a hash of the item.
+func getFallbackGUID(item *gofeed.Item, uniqueLink bool) string {
 	if uniqueLink {
 		return item.Link
 	}
@@ -286,13 +290,13 @@ func GetFeeds() []*Feed {
 }
 
 // Initialize SQLite database connection and creates the necessary tables if they do not exist.
-func InitDB() {
+func InitDB() error {
 	log.Println("Loading database...")
 	// Initialize the SQLite database connection
 	var err error
 	conn, err = sql.Open("sqlite3", config.Config.DBFile)
 	if err != nil {
-		log.Fatalln("Failed to load database.", err.Error())
+		return err
 	}
 
 	// Create the tables if they do not exist
@@ -305,7 +309,7 @@ func InitDB() {
 	)`)
 
 	if err != nil {
-		log.Fatalln("Error creating feeds table:", err.Error())
+		return fmt.Errorf("creating feeds table: %w", err)
 	}
 
 	_, err = conn.Exec(`CREATE TABLE IF NOT EXISTS entries (
@@ -321,32 +325,33 @@ func InitDB() {
 	)`)
 
 	if err != nil {
-		log.Fatalln("Error creating entries table:", err.Error())
+		return fmt.Errorf("creating entries table: %w", err)
 	}
 
 	// Add columns missing from databases created by older versions
-	addColumn("feeds", "etag", "TEXT NOT NULL DEFAULT ''")
-	addColumn("feeds", "last_modified", "TEXT NOT NULL DEFAULT ''")
-	addColumn("entries", "guid", "TEXT NOT NULL DEFAULT ''")
+	for _, column := range [][2]string{{"feeds", "etag"}, {"feeds", "last_modified"}, {"entries", "guid"}} {
+		if err = addColumn(column[0], column[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("adding column %s to %s table: %w", column[1], column[0], err)
+		}
+	}
 
 	_, err = conn.Exec("CREATE UNIQUE INDEX IF NOT EXISTS entries_guid ON entries(feed_id, guid) WHERE guid != ''")
 	if err != nil {
-		log.Fatalln("Error creating entries index:", err.Error())
+		return fmt.Errorf("creating entries index: %w", err)
 	}
 
 	log.Println("Database loaded successfully.")
+	return nil
 }
 
 // Called by InitDB. Add a column to a table if it does not exist.
-func addColumn(table, column, definition string) {
+func addColumn(table, column, definition string) error {
 	var exists bool
 	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = ?)", table, column).Scan(&exists)
 	if err == nil && !exists {
 		_, err = conn.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition)
 	}
-	if err != nil {
-		log.Fatalln("Error adding column", column, "to", table, "table:", err.Error())
-	}
+	return err
 }
 
 // Mark an entry as read
