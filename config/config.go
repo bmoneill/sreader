@@ -241,9 +241,11 @@ func LoadConfig(path string) {
 	Config.TmpDir = ExpandHome(Config.TmpDir)
 
 	// Make directories if non-existent
-	os.MkdirAll(getDirectoryOfFile(Config.DBFile), 0700)
-	os.MkdirAll(getDirectoryOfFile(Config.LogFile), 0700)
-	os.MkdirAll(Config.TmpDir, 0700)
+	for _, dir := range []string{filepath.Dir(Config.DBFile), filepath.Dir(Config.LogFile), Config.TmpDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			log.Fatalln("Failed to create directory:", err.Error())
+		}
+	}
 }
 
 // Write the default configuration file and exit
@@ -268,23 +270,4 @@ func WriteDefaultConfig(path string) {
 	log.Println("Default configuration written to", path)
 	log.Println("Please edit the configuration file to set your RSS feed URLs.")
 	os.Exit(0)
-}
-
-func getDirectoryOfFile(path string) string {
-	if path == "" {
-		return ""
-	}
-
-	path = ExpandHome(path)
-	dir := path
-	if idx := len(dir) - 1; idx >= 0 {
-		for i := len(dir) - 1; i >= 0; i-- {
-			if dir[i] == '/' {
-				dir = dir[:i]
-				break
-			}
-		}
-	}
-
-	return dir
 }
