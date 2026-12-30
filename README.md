@@ -41,7 +41,7 @@ sreader [-c configfile] [-s]
 
 ### Requirements
 
-- Go 1.24.4 or later
+- Go 1.26 or later
 - A C compiler (e.g. `gcc`) and cgo enabled, needed by
   [go-sqlite3](https://github.com/mattn/go-sqlite3)
 
@@ -61,7 +61,7 @@ If `$GOBIN` is set, sreader is installed to `$GOBIN/sreader` instead.
 
 sreader uses Vim-like keybindings by default.
 
-- `h`: Go back
+- `h`: Go back, or quit from the feed list
 - `j`: Select next item
 - `k`: Select previous item
 - `l`: Open selected item
@@ -95,7 +95,6 @@ configuration file), sreader will default to the following paths:
 
 - `DBFile`: `$XDG_DATA_HOME/sreader/sreader.db`
 - `LogFile`: `$XDG_DATA_HOME/sreader/sreader.log`
-- `TmpDir`: `$XDG_DATA_HOME/sreader`
 
 ## Screenshots
 
