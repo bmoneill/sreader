@@ -20,27 +20,27 @@ TmpDir = "~/.local/share/sreader"
 ##############
 
 # These colors are used for the text and background of the entire viewport
-FG = "#BFD7EA" # Very light blue
+FG = "#FFFFFF" # White
 BG = "#000000" # Black
 
 # Title colors for lists
-TitleFG = "#BFD7EA" # Very light blue
-TitleBG = "#000000" # Black
+TitleFG = "#000000" # Black
+TitleBG = "#FFFFFF" # White
 SelectedTitleFG = "#000000" # Black
-SelectedTitleBG = "#306BAC" # Light blue
+SelectedTitleBG = "#7FB685" # Light green
 
 # Description colors for lists
-DescFG = "#BFD7EA" # Very light blue
-DescBG = "#000000" # Black
+DescFG = "#000000" # Black
+DescBG = "#FFFFFF" # White
 SelectedDescFG = "#000000" # Black
-SelectedDescBG = "#306BAC" # Light blue
+SelectedDescBG = "#7FB685" # Light green
 
 ####################
 ### KEY BINDINGS ###
 ####################
 
-UpKey = "j" # Move up
-DownKey = "k" # Move down
+UpKey = "k" # Move up
+DownKey = "j" # Move down
 LeftKey = "h" # Go back to the previous view
 RightKey = "l" # Open the selected item
 BottomKey = "G" # Go to the end of the list

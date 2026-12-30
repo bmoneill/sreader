@@ -1,8 +1,11 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/BurntSushi/toml"
 )
@@ -82,6 +85,70 @@ const (
 	defaultBrowser string = "firefox"
 )
 
+// Configuration file written on the first run
+// Values that depend on environment variables are commented out, so that the
+// environment is still used unless the user overrides it.
+const defaultConfFileContents string = `# sreader config
+
+# URL list (REQUIRED)
+URLs = [
+    # "https://example.com/rss.xml",
+]
+
+#############
+### PATHS ###
+#############
+
+# These default to $XDG_DATA_HOME/sreader if $XDG_DATA_HOME is set
+# DBFile = "~/.local/share/sreader/sreader.db"
+# LogFile = "~/.local/share/sreader/sreader.log"
+# TmpDir = "~/.local/share/sreader"
+
+##############
+### COLORS ###
+##############
+
+# These colors are used for the text and background of the entire viewport
+FG = "#FFFFFF" # White
+BG = "#000000" # Black
+
+# Title colors for lists
+TitleFG = "#000000" # Black
+TitleBG = "#FFFFFF" # White
+SelectedTitleFG = "#000000" # Black
+SelectedTitleBG = "#7FB685" # Light green
+
+# Description colors for lists
+DescFG = "#000000" # Black
+DescBG = "#FFFFFF" # White
+SelectedDescFG = "#000000" # Black
+SelectedDescBG = "#7FB685" # Light green
+
+####################
+### KEY BINDINGS ###
+####################
+
+UpKey = "k" # Move up
+DownKey = "j" # Move down
+LeftKey = "h" # Go back to the previous view
+RightKey = "l" # Open the selected item
+BottomKey = "G" # Go to the end of the list
+TopKey = "g" # Go to the start of the list
+QuitKey = "q" # Quit the application
+SyncKey = "r" # Sync feeds
+BrowserKey = "o" # Open the selected entry in Browser
+PlayerKey = "v" # Play the selected entry in Player
+FilterKey = "/" # Search/filter the current view
+
+#############################
+### EXTERNAL APPLICATIONS ###
+#############################
+
+# These default to $PLAYER and $BROWSER if set
+# Player = "mpv" # Media player
+# Browser = "firefox" # Web browser
+`
+
 // Defaults
 var (
 	Config *SreaderConfig = &SreaderConfig{
@@ -151,8 +218,11 @@ func LoadConfig(path string) {
 	if path != "" {
 		path = ExpandHome(path)
 		file, err := os.Open(path)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			WriteDefaultConfig(path)
+		}
+		if err != nil {
+			log.Fatalln("Failed to open configuration file:", err.Error())
 		}
 		defer file.Close()
 		_, err = toml.NewDecoder(file).Decode(Config)
@@ -161,8 +231,8 @@ func LoadConfig(path string) {
 		}
 	}
 
-	if Config.URLs == nil {
-		log.Fatalln("No URLs in configuration.")
+	if len(Config.URLs) == 0 {
+		log.Fatalln("No URLs in configuration. Please add your RSS feed URLs to", path)
 	}
 
 	// Expand tilde in paths
@@ -171,43 +241,33 @@ func LoadConfig(path string) {
 	Config.TmpDir = ExpandHome(Config.TmpDir)
 
 	// Make directories if non-existent
-	os.MkdirAll(getDirectoryOfFile(Config.DBFile), 0700)
-	os.MkdirAll(getDirectoryOfFile(Config.LogFile), 0700)
-	os.MkdirAll(Config.TmpDir, 0700)
+	for _, dir := range []string{filepath.Dir(Config.DBFile), filepath.Dir(Config.LogFile), Config.TmpDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			log.Fatalln("Failed to create directory:", err.Error())
+		}
+	}
 }
 
+// Write the default configuration file and exit
+// An existing file is never overwritten.
 func WriteDefaultConfig(path string) {
-	file, err := os.Create(ExpandHome(path))
+	path = ExpandHome(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		log.Fatalln("Failed to create configuration directory:", err.Error())
+	}
+
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatalln("Failed to create configuration file:", err.Error())
 	}
 	defer file.Close()
 
 	// Write default configuration to file
-	if err := toml.NewEncoder(file).Encode(Config); err != nil {
+	if _, err := file.WriteString(defaultConfFileContents); err != nil {
 		log.Fatalln("Failed to write default configuration:", err.Error())
 	}
 
 	log.Println("Default configuration written to", path)
 	log.Println("Please edit the configuration file to set your RSS feed URLs.")
 	os.Exit(0)
-}
-
-func getDirectoryOfFile(path string) string {
-	if path == "" {
-		return ""
-	}
-
-	path = ExpandHome(path)
-	dir := path
-	if idx := len(dir) - 1; idx >= 0 {
-		for i := len(dir) - 1; i >= 0; i-- {
-			if dir[i] == '/' {
-				dir = dir[:i]
-				break
-			}
-		}
-	}
-
-	return dir
 }
