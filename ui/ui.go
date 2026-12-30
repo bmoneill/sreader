@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"io"
+	"strings"
 
 	html2markdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"github.com/bmoneill/sreader/config"
@@ -12,7 +14,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const titlestr = "sreader: "
+const (
+	titlestr = "sreader: "
+	maxWidth = 500 // hopefully enough for most screens
+)
 
 type viewState int
 
@@ -24,7 +29,7 @@ const (
 )
 
 var (
-	listDelegate list.DefaultDelegate
+	listDelegate itemDelegate
 	appStyle     lipgloss.Style
 )
 
@@ -38,6 +43,31 @@ type feedItem struct {
 func (f feedItem) Title() string       { return f.title }
 func (f feedItem) Description() string { return f.desc }
 func (f feedItem) FilterValue() string { return f.title }
+
+type itemDelegate struct {
+	list.DefaultDelegate
+}
+
+// Renders a list item with a full-width background.
+// The width cannot be part of the delegate's styles, as the default delegate
+// would pad every part of a title matched by a filter to that width.
+func (d itemDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+	// Items are dimmed and have no background until a filter is entered
+	if m.SettingFilter() && m.FilterValue() == "" {
+		d.DefaultDelegate.Render(w, m, index, item)
+		return
+	}
+
+	titleStyle, descStyle := d.Styles.NormalTitle, d.Styles.NormalDesc
+	if index == m.Index() && !m.SettingFilter() {
+		titleStyle, descStyle = d.Styles.SelectedTitle, d.Styles.SelectedDesc
+	}
+
+	var s strings.Builder
+	d.DefaultDelegate.Render(&s, m, index, item)
+	title, desc, _ := strings.Cut(s.String(), "\n")
+	fmt.Fprintf(w, "%s\n%s", titleStyle.Width(maxWidth).Render(title), descStyle.Width(maxWidth).Render(desc))
+}
 
 type model struct {
 	feeds     []*feed.Feed
@@ -64,11 +94,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case syncDoneMsg:
 		m.setFeeds(msg.feeds)
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		m.feedList.SetSize(msg.Width, msg.Height)
-		m.entryList.SetSize(msg.Width, msg.Height)
-		m.entry.Width = msg.Width
-		m.entry.Height = msg.Height
+		m.width, m.height = min(msg.Width, maxWidth), msg.Height
+		m.updateSize()
 	case tea.KeyMsg:
 		// Let bubbletea handle filtering
 		if m.entryList.FilterState() == list.Filtering || m.feedList.FilterState() == list.Filtering {
@@ -180,24 +207,61 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // Renders the current view of the model.
 func (m model) View() string {
-	s := fmt.Sprintf("%s\n\n", titlestr)
+	var s string
 	switch m.view {
 	case feedListView:
-		s += m.feedList.View()
+		s = m.feedList.View()
 	case entryListView:
-		s += m.entryList.View()
+		s = m.entryList.View()
 	case entryView:
-		s += m.entry.View()
+		s = m.entry.View()
 	}
 
-	// Controls helper
-	s += "\n[" + config.Config.LeftKey + "] back [" + config.Config.RightKey +
-		"] enter [" + config.Config.DownKey + "/" + config.Config.UpKey +
-		"] move [" + config.Config.QuitKey + "] quit [" + config.Config.SyncKey +
-		"] sync [" + config.Config.BrowserKey + "] open [" + config.Config.PlayerKey + "] play"
+	// The lists do not shrink below the height of one item
+	s = m.header() + "\n" + firstLines(s, m.bodyHeight()) + "\n" + m.controls()
+	s = firstLines(s, m.height)
 
 	// Render the entire UI with the app style
 	return appStyle.Render(lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, s))
+}
+
+// Renders the title, followed by a blank line
+func (m model) header() string {
+	return titlestr[:min(len(titlestr), m.width)] + "\n"
+}
+
+// Renders the controls helper, wrapped to the width of the window
+func (m model) controls() string {
+	s := "[" + config.Config.LeftKey + "] back [" + config.Config.RightKey +
+		"] enter [" + config.Config.DownKey + "/" + config.Config.UpKey +
+		"] move [" + config.Config.QuitKey + "] quit [" + config.Config.SyncKey +
+		"] sync [" + config.Config.BrowserKey + "] open [" + config.Config.PlayerKey + "] play"
+	return lipgloss.NewStyle().Width(m.width).Render(s)
+}
+
+// Returns the number of lines between the header and the controls helper
+func (m model) bodyHeight() int {
+	return max(0, m.height-lipgloss.Height(m.header())-lipgloss.Height(m.controls()))
+}
+
+// Fits the lists and the viewport to the window
+func (m *model) updateSize() {
+	height := m.bodyHeight()
+	m.feedList.SetSize(m.width, height)
+	m.entryList.SetSize(m.width, height)
+	m.entry.Width = m.width
+	m.entry.Height = height
+}
+
+// Returns at most n lines from the start of s
+func firstLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	return strings.Join(lines[:min(len(lines), n)], "\n")
+}
+
+// Joins the lines of s, as list items must not add lines to the view
+func singleLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // Initializes the UI with the given feeds and configuration.
@@ -207,7 +271,7 @@ func Init(feeds []*feed.Feed) *tea.Program {
 
 // Loads the styles and initializes the model with them
 func initModel(feeds []*feed.Feed) model {
-	width, height := 500, 24 // width set to 500, hopefully enough for most screens
+	width, height := maxWidth, 24
 
 	// Styles
 	bg := lipgloss.Color(config.Config.BG)
@@ -222,23 +286,19 @@ func initModel(feeds []*feed.Feed) model {
 	descBG := lipgloss.Color(config.Config.DescBG)
 
 	// Load list delegate with styles
-	listDelegate = list.NewDefaultDelegate()
+	listDelegate = itemDelegate{list.NewDefaultDelegate()}
 	listDelegate.Styles.NormalTitle = lipgloss.NewStyle().
 		Foreground(titleFG).
-		Background(titleBG).
-		Width(width)
+		Background(titleBG)
 	listDelegate.Styles.SelectedTitle = lipgloss.NewStyle().
 		Foreground(selectedTitleFG).
-		Background(selectedTitleBG).
-		Width(width)
+		Background(selectedTitleBG)
 	listDelegate.Styles.NormalDesc = lipgloss.NewStyle().
 		Foreground(descFG).
-		Background(descBG).
-		Width(width)
+		Background(descBG)
 	listDelegate.Styles.SelectedDesc = lipgloss.NewStyle().
 		Foreground(selectedDescFG).
-		Background(selectedDescBG).
-		Width(width)
+		Background(selectedDescBG)
 
 	m := newModel(feeds, width, height)
 	m.feedList.SetDelegate(listDelegate)
@@ -332,6 +392,7 @@ func newModel(feeds []*feed.Feed, width, height int) model {
 		width:     width,
 		height:    height,
 	}
+	m.updateSize()
 	m.updateFeedList()
 	return m
 }
@@ -438,7 +499,7 @@ func (m *model) updateEntryList() {
 	for _, item := range f.Entries {
 		entryItems = append(entryItems, feedItem{
 			id:    item.ID,
-			title: item.Title,
+			title: singleLine(item.Title),
 			desc:  htmlTruncate(item.Description, m.width-2),
 			entry: item,
 		})
@@ -462,7 +523,7 @@ func (m *model) updateFeedList() {
 	for _, f := range m.feeds {
 		feedItems = append(feedItems, feedItem{
 			id:    f.ID,
-			title: f.Title,
+			title: singleLine(f.Title),
 			desc:  f.Description,
 		})
 	}
