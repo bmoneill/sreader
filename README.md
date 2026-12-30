@@ -76,7 +76,7 @@ sreader will also use `$BROWSER` and `$PLAYER` environment variables if not
 overridden by your configuration file.
 
 If `$XDG_CONFIG_HOME` is set, sreader will load config files at
-`$XDG_CONFIG_HOME/sreader/sreader.toml` by default.
+`$XDG_CONFIG_HOME/sreader/config.toml` by default.
 
 If `$XDG_DATA_HOME` is set (and these paths are not overridden in your
 configuration file), sreader will default to the following paths:
