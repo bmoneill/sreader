@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"fmt"
 	"html"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,15 +22,43 @@ import (
 )
 
 // Open URL in web browser
-func OpenInBrowser(url string, browser string) {
-	cmd := exec.Command(browser, url)
-	cmd.Start()
+func OpenInBrowser(url string, browser string) error {
+	return openURL(url, browser)
 }
 
 // Open URL in media player
-func OpenInPlayer(url string, player string) {
-	cmd := exec.Command("setsid", "nohup", player, url)
-	cmd.Start()
+func OpenInPlayer(url string, player string) error {
+	return openURL(url, "setsid", "nohup", player)
+}
+
+// Run command with an HTTP(S) URL as its last argument, without waiting for it to exit.
+// Feeds supply the URL, so anything else (e.g. a command line option) is refused.
+func openURL(link string, command ...string) (err error) {
+	defer func() {
+		if err != nil {
+			log.Println("Failed to open URL:", err.Error())
+		}
+	}()
+
+	u, err := url.Parse(link)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("not an HTTP(S) URL: %q", link)
+	}
+
+	// setsid and nohup start even if the program they run does not exist
+	if _, err = exec.LookPath(command[len(command)-1]); err != nil {
+		return err
+	}
+
+	cmd := exec.Command(command[0], append(command[1:], link)...)
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait() // Reap the process once it exits
+	return nil
 }
 
 // Sync feeds
