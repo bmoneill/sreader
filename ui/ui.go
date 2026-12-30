@@ -91,6 +91,8 @@ type model struct {
 	entry     viewport.Model
 	openFeed  int64       // ID of the feed shown in entryList
 	openEntry *feed.Entry // Entry shown in entry
+	syncing   bool
+	status    string
 	width     int
 	height    int
 }
@@ -106,6 +108,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case syncDoneMsg:
+		m.syncing = false
+		m.status = "sync completed"
+		if msg.err != nil {
+			m.status = "sync failed: " + msg.err.Error()
+		}
 		m.setFeeds(msg.feeds)
 	case tea.WindowSizeMsg:
 		m.width, m.height = min(msg.Width, maxWidth), msg.Height
@@ -174,6 +181,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case config.Config.SyncKey:
+			if m.syncing {
+				return m, nil
+			}
+			m.syncing = true
+			m.status = "syncing feeds..."
 			return m, func() tea.Msg {
 				feed.Sync()
 				return syncDoneMsg{feeds: feed.GetFeeds(), err: nil}
@@ -249,9 +261,10 @@ func (m model) View() string {
 	return appStyle.Render(lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, s))
 }
 
-// Renders the title, followed by a blank line
+// Renders the title and sync status, followed by a blank line
 func (m model) header() string {
-	return titlestr[:min(len(titlestr), m.width)] + "\n"
+	s := []rune(titlestr + printable(m.status))
+	return string(s[:min(len(s), m.width)]) + "\n"
 }
 
 // Renders the controls helper, wrapped to the width of the window
@@ -283,7 +296,20 @@ func firstLines(s string, n int) string {
 	return strings.Join(lines[:min(len(lines), n)], "\n")
 }
 
-// Joins the lines of s, as list items must not add lines to the view
+// Converts text to a single line of printable ASCII
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r < ' ' || r >= 0x7f && r < 0xa0:
+			return -1
+		case r >= 0xa0:
+			return '?'
+		}
+		return r
+	}, singleLine(s))
+}
+
+// Joins the lines of s, as list items and the header must not add lines to the view
 func singleLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
