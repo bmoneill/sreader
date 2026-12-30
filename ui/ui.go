@@ -125,8 +125,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case config.Config.SyncKey:
 			return m, func() tea.Msg {
-				feed.Sync()
-				return syncDoneMsg{feeds: feed.GetFeeds(), err: nil}
+				err := feed.Sync()
+				return syncDoneMsg{feeds: feed.GetFeeds(), err: err}
 			}
 		case config.Config.BrowserKey:
 			if m.view == entryListView || m.view == entryView {
