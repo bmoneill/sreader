@@ -17,6 +17,7 @@
 - [Keybindings](#keybindings)
 - [Configuration](#configuration)
 - [Screenshots](#screenshots)
+- [Roadmap](#roadmap)
 - [Bugs](#bugs)
 - [License](#license)
 
@@ -109,6 +110,11 @@ configuration file), sreader will default to the following paths:
 ### Entry view
 
 ![entryview](https://oneill.sh/img/sreader-entryview.png)
+
+## Roadmap
+
+- [ ] Meta-feeds: Combine entries from multiple feeds in one list (not started)
+- [ ] Podcast support: Play audio attached to feed entries (not started)
 
 ## Bugs
 
