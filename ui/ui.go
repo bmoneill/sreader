@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"io"
+	"log"
 	"strings"
 
 	html2markdown "github.com/JohannesKaufmann/html-to-markdown/v2"
@@ -17,6 +18,10 @@ import (
 const (
 	titlestr = "sreader: "
 	maxWidth = 500 // hopefully enough for most screens
+
+	// Shown in front of entry titles, must have the same length
+	unreadMark = "* "
+	readMark   = "  "
 )
 
 type viewState int
@@ -40,7 +45,16 @@ type feedItem struct {
 	entry *feed.Entry // nil if the item is a feed
 }
 
-func (f feedItem) Title() string       { return f.title }
+func (f feedItem) Title() string {
+	if f.entry == nil {
+		return f.title
+	}
+	if f.entry.Read {
+		return readMark + f.title
+	}
+	return unreadMark + f.title
+}
+
 func (f feedItem) Description() string { return f.desc }
 func (f feedItem) FilterValue() string { return f.title }
 
@@ -388,6 +402,7 @@ func newModel(feeds []*feed.Feed, width, height int) model {
 
 	entryList := list.New(nil, list.NewDefaultDelegate(), width, height)
 	entryList.Title = "Entries"
+	entryList.Filter = filterEntries
 
 	// Hide duplicated keybind help strings (we implement our own)
 	feedList.SetShowHelp(false)
@@ -419,6 +434,17 @@ func setKeyBinds(l *list.Model) {
 	l.KeyMap.CursorUp.SetKeys(config.Config.UpKey)
 	l.KeyMap.GoToStart.SetKeys(config.Config.TopKey)
 	l.KeyMap.GoToEnd.SetKeys(config.Config.BottomKey)
+}
+
+// Filters entries by title, taking the mark in front of it into account
+func filterEntries(term string, targets []string) []list.Rank {
+	ranks := list.DefaultFilter(term, targets)
+	for _, rank := range ranks {
+		for i := range rank.MatchedIndexes {
+			rank.MatchedIndexes[i] += len(unreadMark)
+		}
+	}
+	return ranks
 }
 
 // Replaces the items of a list, keeping the filter and the selected item
@@ -477,8 +503,15 @@ func (m *model) enterFeed(id int64) {
 	m.view = entryListView
 }
 
-// Switches to the content of an entry
+// Switches to the content of an entry and marks it as read
 func (m *model) enterEntry(entry *feed.Entry) {
+	if !entry.Read {
+		entry.Read = true
+		if err := feed.MarkRead(int(entry.ID)); err != nil {
+			log.Println("Failed to mark entry as read:", err.Error())
+		}
+	}
+
 	m.openEntry = entry
 	m.updateEntryView()
 	m.entry.GotoTop()
@@ -487,9 +520,18 @@ func (m *model) enterEntry(entry *feed.Entry) {
 
 // Replaces the feeds after a sync, staying on the same feed and entry
 func (m *model) setFeeds(feeds []*feed.Feed) {
+	// Entries may have been read after the sync loaded them
+	read := map[int64]bool{}
+	for _, f := range m.feeds {
+		for _, entry := range f.Entries {
+			read[entry.ID] = entry.Read
+		}
+	}
+
 	m.feeds = feeds
 	for _, f := range m.feeds {
 		for _, entry := range f.Entries {
+			entry.Read = entry.Read || read[entry.ID]
 			if m.view == entryView && entry.ID == m.openEntry.ID {
 				m.openEntry = entry
 				m.updateEntryView()
@@ -513,7 +555,7 @@ func (m *model) updateEntryList() {
 		entryItems = append(entryItems, feedItem{
 			id:    item.ID,
 			title: singleLine(item.Title),
-			desc:  htmlTruncate(item.Description, m.width-2),
+			desc:  readMark + htmlTruncate(item.Description, m.width-2),
 			entry: item,
 		})
 	}
