@@ -11,6 +11,13 @@ import (
 	"github.com/bmoneill/sreader/ui"
 )
 
+// Log an error, show it to the user and exit
+func fatal(msg string, err error) {
+	log.Println(msg, err.Error())
+	fmt.Fprintln(os.Stderr, "sreader:", msg, err.Error())
+	os.Exit(1)
+}
+
 func main() {
 	// Modify default config file path if $XDG_CONFIG_HOME is set
 	confPath := config.ExpandHome(config.DefaultConfFile)
@@ -30,7 +37,9 @@ func main() {
 	}
 	log.SetOutput(writer)
 
-	feed.InitDB()
+	if err := feed.InitDB(); err != nil {
+		fatal("Failed to load database:", err)
+	}
 
 	// sync and quit if called with "-s" flag
 	if *syncFlag {
@@ -48,7 +57,8 @@ func main() {
 	ui := ui.Init(feeds)
 
 	if _, err := ui.Run(); err != nil {
-		log.Fatalln("Failed to start UI", err.Error())
+		feed.CloseDB()
+		fatal("Failed to run UI:", err)
 	}
 
 	feed.CloseDB()

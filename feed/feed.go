@@ -1,6 +1,7 @@
 package feed
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -31,23 +33,28 @@ type syncResult struct {
 	err          error
 }
 
+const maxConcurrentRequests = 16
+
+// Largest feed to accept, in bytes after decompression
+var maxFeedSize int64 = 32 << 20
+
 // The timeout covers the whole request, including reading the body
 var client = &http.Client{Timeout: 30 * time.Second}
 
 // Matches numeric character references (e.g. "&#27;")
 var charRefRegex = regexp.MustCompile(`&#([0-9]+|[xX][0-9a-fA-F]+);?`)
 
-// Open URL in web browser
+// Open URL in web browser. Returns when the browser exits.
 func OpenInBrowser(url string, browser string) error {
 	return openURL(url, browser)
 }
 
-// Open URL in media player
+// Open URL in media player. Returns when the player exits.
 func OpenInPlayer(url string, player string) error {
 	return openURL(url, "setsid", "nohup", player)
 }
 
-// Run command with an HTTP(S) URL as its last argument, without waiting for it to exit.
+// Run command with an HTTP(S) URL as its last argument and wait for it to exit.
 // Feeds supply the URL, so anything else (e.g. a command line option) is refused.
 func openURL(link string, command ...string) (err error) {
 	defer func() {
@@ -69,11 +76,9 @@ func openURL(link string, command ...string) (err error) {
 		return err
 	}
 
-	cmd := exec.Command(command[0], append(command[1:], link)...)
-	if err = cmd.Start(); err != nil {
-		return err
+	if err = exec.Command(command[0], append(command[1:], link)...).Run(); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(command[len(command)-1]), err)
 	}
-	go cmd.Wait() // Reap the process once it exits
 	return nil
 }
 
@@ -87,6 +92,7 @@ func Sync() error {
 	defer stop()
 	var wg sync.WaitGroup
 	var results []*syncResult
+	slots := make(chan struct{}, maxConcurrentRequests)
 
 	// Start workers
 	log.Println("Getting feeds...")
@@ -99,7 +105,7 @@ func Sync() error {
 		res.etag, res.lastModified = getValidators(*url)
 		results = append(results, res)
 		wg.Add(1)
-		go syncWorker(ctx, res, &wg)
+		go syncWorker(ctx, res, slots, &wg)
 	}
 
 	wg.Wait()
@@ -134,7 +140,7 @@ func formatHTMLString(s string) string {
 }
 
 // Remove control characters other than newline and tab, so that feeds cannot send escape
-// sequences to the terminal. The UI unescapes HTML once more when it renders an entry, so
+// sequences to the terminal. The UI unescapes HTML when it renders an entry, so
 // character references to control characters are replaced too.
 func stripControl(s string) string {
 	s = removeControl(s)
@@ -170,7 +176,7 @@ func loadRSSFeed(url string, body io.Reader) (feed *gofeed.Feed, err error) {
 		return nil, fmt.Errorf("failed to parse feed (possibly wrong URL or badly formatted XML?): %w", err)
 	}
 
-	// Unescape HTML entities and remove control characters
+	// Unescape HTML entities in plain text and remove control characters
 	feed.Description = formatHTMLString(feed.Description)
 	feed.Title = formatHTMLString(feed.Title)
 
@@ -179,8 +185,9 @@ func loadRSSFeed(url string, body io.Reader) (feed *gofeed.Feed, err error) {
 
 	for _, item := range feed.Items {
 		item.Title = formatHTMLString(item.Title)
-		item.Description = formatHTMLString(item.Description)
-		item.Content = formatHTMLString(item.Content)
+		// These are HTML, which the UI converts to text
+		item.Description = stripControl(item.Description)
+		item.Content = stripControl(item.Content)
 		item.Link = removeControl(item.Link)
 	}
 
@@ -189,8 +196,11 @@ func loadRSSFeed(url string, body io.Reader) (feed *gofeed.Feed, err error) {
 
 // Single GET request worker. Stores the feed, or the error, in res.
 // res.feed stays nil if the feed was not modified since the last sync.
-func syncWorker(ctx context.Context, res *syncResult, wg *sync.WaitGroup) {
+// Each worker holds one of the slots during its request.
+func syncWorker(ctx context.Context, res *syncResult, slots chan struct{}, wg *sync.WaitGroup) {
 	defer wg.Done()
+	slots <- struct{}{}
+	defer func() { <-slots }()
 
 	// Create request to fetch the feed
 	req, err := http.NewRequestWithContext(ctx, "GET", res.url, nil)
@@ -220,7 +230,12 @@ func syncWorker(ctx context.Context, res *syncResult, wg *sync.WaitGroup) {
 	case http.StatusOK:
 		res.etag = resp.Header.Get("ETag")
 		res.lastModified = resp.Header.Get("Last-Modified")
-		res.feed, res.err = loadRSSFeed(res.url, resp.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxFeedSize))
+		if err != nil {
+			res.err = err
+			return
+		}
+		res.feed, res.err = loadRSSFeed(res.url, bytes.NewReader(body))
 	case http.StatusNotModified:
 		log.Println("Feed not modified:", res.url)
 	default:

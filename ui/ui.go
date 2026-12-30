@@ -6,7 +6,9 @@ import (
 	"log"
 	"strings"
 
-	html2markdown "github.com/JohannesKaufmann/html-to-markdown/v2"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
 	"github.com/bmoneill/sreader/config"
 	"github.com/bmoneill/sreader/feed"
 	"github.com/charmbracelet/bubbles/list"
@@ -66,12 +68,6 @@ type itemDelegate struct {
 // The width cannot be part of the delegate's styles, as the default delegate
 // would pad every part of a title matched by a filter to that width.
 func (d itemDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
-	// Items are dimmed and have no background until a filter is entered
-	if m.SettingFilter() && m.FilterValue() == "" {
-		d.DefaultDelegate.Render(w, m, index, item)
-		return
-	}
-
 	titleStyle, descStyle := d.Styles.NormalTitle, d.Styles.NormalDesc
 	if index == m.Index() && !m.SettingFilter() {
 		titleStyle, descStyle = d.Styles.SelectedTitle, d.Styles.SelectedDesc
@@ -102,6 +98,10 @@ type syncDoneMsg struct {
 	err   error
 }
 
+type openFailedMsg struct {
+	err error
+}
+
 // Handles user input and updates the model accordingly
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
@@ -114,16 +114,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "sync failed: " + msg.err.Error()
 		}
 		m.setFeeds(msg.feeds)
+	case openFailedMsg:
+		m.status = "failed to open: " + msg.err.Error()
 	case tea.WindowSizeMsg:
 		m.width, m.height = min(msg.Width, maxWidth), msg.Height
 		m.updateSize()
+
+		// Wrap the text to the new width
+		switch m.view {
+		case entryListView:
+			m.updateEntryList()
+		case entryView:
+			m.updateEntryView()
+		}
 	case tea.KeyMsg:
+		// Keys pressed in quick succession can arrive as one message
+		if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste && !m.filtering() {
+			return m.updateKeys(msg)
+		}
+
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
 
 		// Let bubbletea handle filtering
-		if m.entryList.FilterState() == list.Filtering || m.feedList.FilterState() == list.Filtering {
+		if m.filtering() {
 			break
 		}
 
@@ -191,47 +206,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return syncDoneMsg{feeds: feed.GetFeeds(), err: err}
 			}
 		case config.Config.BrowserKey:
-			if entry := m.selectedEntry(); entry != nil {
-				feed.OpenInBrowser(entry.URL, config.Config.Browser)
-			}
-			return m, nil
+			return m, m.openLink(feed.OpenInBrowser, config.Config.Browser)
 		case config.Config.PlayerKey:
-			if entry := m.selectedEntry(); entry != nil {
-				feed.OpenInPlayer(entry.URL, config.Config.Player)
-			}
-			return m, nil
+			return m, m.openLink(feed.OpenInPlayer, config.Config.Player)
 		case config.Config.FilterKey:
-			switch m.view {
-			case feedListView:
-				m.feedList.SetFilterState(list.Filtering)
-			case entryListView:
-				m.entryList.SetFilterState(list.Filtering)
+			// The lists handle this themselves
+			if m.view == entryView {
+				return m, nil
 			}
-			return m, nil
 		}
 	}
 
 	switch m.view {
 	case feedListView:
-		if m.feedList.FilterState() == list.Filtering &&
-			len(m.feedList.FilterValue()) > 0 &&
-			m.feedList.FilterValue()[0] == config.Config.FilterKey[0] {
-			m.feedList.SetFilterText(m.feedList.FilterValue()[1:])
-		}
-
-		newFeedListModel, cmd := m.feedList.Update(msg)
-		m.feedList = newFeedListModel
-		cmds = append(cmds, cmd)
+		cmds = append(cmds, updateList(&m.feedList, msg))
 	case entryListView:
-		if m.entryList.FilterState() == list.Filtering &&
-			len(m.entryList.FilterValue()) > 0 &&
-			m.entryList.FilterValue()[0] == config.Config.FilterKey[0] {
-			m.entryList.SetFilterText(m.entryList.FilterValue()[1:])
-		}
-
-		newEntryListModel, cmd := m.entryList.Update(msg)
-		m.entryList = newEntryListModel
-		cmds = append(cmds, cmd)
+		cmds = append(cmds, updateList(&m.entryList, msg))
 	case entryView:
 		newEntryModel, cmd := m.entry.Update(msg)
 		m.entry = newEntryModel
@@ -239,6 +229,47 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, tea.Batch(cmds...)
+}
+
+// Handles a message with several keys as if they were pressed one by one.
+// Everything after the filter key is text to filter by.
+func (m model) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	for i := range msg.Runes {
+		runes := msg.Runes[i : i+1]
+		if m.filtering() {
+			runes = msg.Runes[i:]
+		}
+
+		newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: runes, Alt: msg.Alt})
+		m = newModel.(model)
+		cmds = append(cmds, cmd)
+		if len(runes) > 1 {
+			break
+		}
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// Returns whether the user is typing a filter
+func (m model) filtering() bool {
+	return m.feedList.SettingFilter() || m.entryList.SettingFilter()
+}
+
+// Opens the link of the selected entry with one of the feed.OpenIn functions.
+// These wait for the program to exit, so they run in the background.
+func (m model) openLink(open func(string, string) error, program string) tea.Cmd {
+	entry := m.selectedEntry()
+	if entry == nil {
+		return nil
+	}
+	link := entry.URL
+	return func() tea.Msg {
+		if err := open(link, program); err != nil {
+			return openFailedMsg{err: err}
+		}
+		return nil
+	}
 }
 
 // Renders the current view of the model.
@@ -350,6 +381,10 @@ func initModel(feeds []*feed.Feed) model {
 		Foreground(selectedDescFG).
 		Background(selectedDescBG)
 
+	// Used until something is typed in the filter
+	listDelegate.Styles.DimmedTitle = listDelegate.Styles.NormalTitle
+	listDelegate.Styles.DimmedDesc = listDelegate.Styles.NormalDesc
+
 	m := newModel(feeds, width, height)
 	m.feedList.SetDelegate(listDelegate)
 	m.feedList.SetShowTitle(true)
@@ -371,9 +406,24 @@ func (m model) Init() tea.Cmd {
 	return nil
 }
 
+// Creates a converter from HTML to Markdown that does not escape text, as it is shown as is
+func newConverter() *converter.Converter {
+	conv := converter.NewConverter(
+		converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin()),
+		converter.WithEscapeMode(converter.EscapeModeDisabled),
+	)
+
+	// The base plugin escapes these characters even so
+	unescape := strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
+	conv.Register.TextTransformer(func(_ converter.Context, s string) string {
+		return unescape.Replace(s)
+	}, converter.PriorityStandard+1)
+	return conv
+}
+
 // Converts HTML to plain text and wraps lines at the specified width.
 func htmlTruncate(content string, width int) string {
-	md, err := html2markdown.ConvertString(content)
+	md, err := newConverter().ConvertString(content)
 	if err != nil {
 		return content
 	}
@@ -460,6 +510,7 @@ func setKeyBinds(l *list.Model) {
 	l.KeyMap.CursorUp.SetKeys(config.Config.UpKey)
 	l.KeyMap.GoToStart.SetKeys(config.Config.TopKey)
 	l.KeyMap.GoToEnd.SetKeys(config.Config.BottomKey)
+	l.KeyMap.Filter.SetKeys(config.Config.FilterKey)
 }
 
 // Filters entries by title, taking the mark in front of it into account
@@ -484,15 +535,36 @@ func setItems(l *list.Model, items []list.Item) {
 	}
 	l.SetDelegate(listDelegate) // Also updates the number of pages
 
+	selectItem(l, selected.id, index)
+}
+
+// Selects the item with the given ID, or the one closest to index if there is none
+func selectItem(l *list.Model, id int64, index int) {
 	visible := l.VisibleItems()
 	index = max(0, min(index, len(visible)-1))
 	for i, item := range visible {
-		if item.(feedItem).id == selected.id {
+		if item.(feedItem).id == id {
 			index = i
 			break
 		}
 	}
 	l.Select(index)
+}
+
+// Passes a message to a list, keeping the selected item when a filter is opened or cleared
+func updateList(l *list.Model, msg tea.Msg) tea.Cmd {
+	index, state, filter := l.Index(), l.FilterState(), l.FilterValue()
+	selected, _ := l.SelectedItem().(feedItem)
+
+	newList, cmd := l.Update(msg)
+	*l = newList
+
+	if l.FilterState() != state {
+		selectItem(l, selected.id, index)
+	} else if l.FilterValue() != filter {
+		l.Select(0) // The matches are about to change
+	}
+	return cmd
 }
 
 // Returns the feed with the given ID, or nil if there is none

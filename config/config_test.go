@@ -114,8 +114,7 @@ func TestFirstRun(t *testing.T) {
 			}
 			if len(conf.URLs) != 1 || conf.Browser != "second" || conf.Player != "player" ||
 				conf.DBFile != dir+"/data/sreader/sreader.db" ||
-				conf.LogFile != dir+"/data/sreader/sreader.log" ||
-				conf.TmpDir != dir+"/data/sreader" {
+				conf.LogFile != dir+"/data/sreader/sreader.log" {
 				t.Errorf("unexpected configuration: %+v", *conf)
 			}
 		})
@@ -189,5 +188,36 @@ func TestUnreadableConfigIsKept(t *testing.T) {
 	}
 	if contents := readFile(t, path); contents != testURL {
 		t.Error("configuration file was changed:", contents)
+	}
+}
+
+func TestUnknownOptions(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir+"/config.toml", testURL+`TmpDir = "~/tmp"`+"\n"+`QuitKye = "x"`+"\n"+`quitkey = "z"`)
+	conf, stderr, err := loadConfig(t, dir, "config.toml")
+	if err != nil {
+		t.Fatal(err, stderr)
+	}
+	if !strings.Contains(stderr, "Unknown option in configuration file: QuitKye") || strings.Count(stderr, "Unknown") != 1 {
+		t.Error("unexpected output:", stderr)
+	}
+	if conf.QuitKey != "z" {
+		t.Errorf("QuitKey = %q", conf.QuitKey)
+	}
+}
+
+func TestExpandHome(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	for path, want := range map[string]string{
+		"":             "",
+		"~":            "/home/me",
+		"~/a.db":       "/home/me/a.db",
+		"~other/a.db":  "~other/a.db",
+		"/a/~/b.db":    "/a/~/b.db",
+		"relative.log": "relative.log",
+	} {
+		if got := ExpandHome(path); got != want {
+			t.Errorf("ExpandHome(%q) = %q, want %q", path, got, want)
+		}
 	}
 }

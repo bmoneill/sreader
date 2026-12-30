@@ -42,7 +42,9 @@ func setup(t *testing.T, urls ...string) {
 	for i := range urls {
 		config.Config.URLs = append(config.Config.URLs, &urls[i])
 	}
-	InitDB()
+	if err := InitDB(); err != nil {
+		t.Fatal("InitDB:", err)
+	}
 	t.Cleanup(func() {
 		CloseDB()
 		*config.Config = oldConfig
@@ -213,9 +215,13 @@ func TestMigration(t *testing.T) {
 	}
 	db.Close()
 
-	InitDB()
-	CloseDB()
-	InitDB() // Must be idempotent
+	// Must be idempotent
+	for i := 0; i < 2; i++ {
+		CloseDB()
+		if err := InitDB(); err != nil {
+			t.Fatal("InitDB:", err)
+		}
+	}
 	defer CloseDB()
 
 	if etag, lastModified := getValidators(testURL); etag != "" || lastModified != "" {
@@ -267,4 +273,38 @@ func TestGetFeedsOrder(t *testing.T) {
 			t.Errorf("feed %d is %s, want %s", i, f.URL, urls[i])
 		}
 	}
+}
+
+// Entries keep their identity when the feed starts using GUIDs
+func TestGUIDsAdded(t *testing.T) {
+	setup(t)
+	item := `<item>%s<title>%s</title><link>%s</link></item>`
+	addItems(t, fmt.Sprintf(item, "", "a", "http://example.com/a")+
+		fmt.Sprintf(item, "", "b", "http://example.com/")+fmt.Sprintf(item, "", "c", "http://example.com/"))
+	for _, e := range entries(t, 3) {
+		if err := MarkRead(int(e.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i := 0; i < 2; i++ {
+		addItems(t, fmt.Sprintf(item, "<guid>1</guid>", "a", "http://example.com/a")+
+			fmt.Sprintf(item, "<guid>2</guid>", "b", "http://example.com/")+
+			fmt.Sprintf(item, "<guid>3</guid>", "c", "http://example.com/"))
+		for _, e := range entries(t, 3) {
+			if !e.Read {
+				t.Errorf("%q is not read", e.Title)
+			}
+		}
+	}
+}
+
+func TestInitDBFails(t *testing.T) {
+	oldConfig := *config.Config
+	defer func() { *config.Config = oldConfig }()
+	config.Config.DBFile = t.TempDir() // A directory
+	if err := InitDB(); err == nil {
+		t.Error("expected an error")
+	}
+	CloseDB()
 }
