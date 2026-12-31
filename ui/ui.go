@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -421,54 +422,17 @@ func newConverter() *converter.Converter {
 	return conv
 }
 
-// Converts HTML to plain text and wraps lines at the specified width.
+// Converts HTML to plain text and wraps lines to the specified width in terminal cells.
+// Lines are broken at spaces and hyphens, or within words that do not fit on a line.
 func htmlTruncate(content string, width int) string {
 	md, err := newConverter().ConvertString(content)
 	if err != nil {
-		return content
+		md = content
 	}
 
-	runes := []rune(md)
-	var result []rune
-	lineLen := 0
-	isLink := false
-
-	for i := 0; i < len(runes); i++ {
-		ch := runes[i]
-
-		// Very small heuristic to avoid wrapping inside "http..." sequences
-		// Check for start of URL (simple, not exhaustive)
-		if ch == 'h' && i+3 < len(runes) {
-			snippet := string(runes[i : i+4])
-			if snippet == "http" {
-				isLink = true
-			}
-		}
-
-		// End of URL heuristics
-		if isLink && (ch == ' ' || ch == '\n' || ch == '\t') {
-			isLink = false
-		}
-
-		result = append(result, ch)
-		if ch == '\n' {
-			lineLen = 0
-			continue
-		}
-		lineLen++
-
-		if lineLen >= width && !isLink {
-			// Find a previous space/newline to wrap at
-			for j := len(result) - 1; j >= 0; j-- {
-				if result[j] == ' ' || result[j] == '\n' {
-					result[j] = '\n'
-					lineLen = len(result) - j - 1
-					break
-				}
-			}
-		}
-	}
-	return string(result)
+	// The width of a tab depends on where it is, so replace them as lipgloss does
+	md = strings.ReplaceAll(md, "\t", "    ")
+	return ansi.Wrap(md, width, "")
 }
 
 // Initializes the model

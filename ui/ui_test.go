@@ -842,3 +842,39 @@ func TestEscapedMarkup(t *testing.T) {
 		}
 	}
 }
+
+func TestWrap(t *testing.T) {
+	for name, text := range map[string]string{
+		"words":    strings.Repeat("word ", 50),
+		"Japanese": strings.Repeat("日本語の文章です。", 20),
+		"Chinese":  "see " + strings.Repeat("中文", 50),
+		"URL":      "https://example.com/" + strings.Repeat("path/", 40),
+		"emoji":    strings.Repeat("👩‍👩‍👧é", 40),
+		"tabs":     "<pre>" + strings.Repeat("a\tb\t", 30) + "</pre>",
+	} {
+		for _, width := range []int{2, 7, 40, 41} {
+			got := htmlTruncate(text, width)
+			for _, line := range strings.Split(got, "\n") {
+				if lipgloss.Width(line) > width {
+					t.Errorf("%s: line is wider than %d: %q", name, width, line)
+				}
+			}
+			// Nothing is lost but space
+			all := htmlTruncate(text, 1<<20)
+			squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+			if squash(got) != squash(all) {
+				t.Errorf("%s: text changed at width %d: %q", name, width, got)
+			}
+		}
+	}
+}
+
+// A long string without spaces, such as an inline image, must not freeze the UI
+func TestWrapLongString(t *testing.T) {
+	image := `<img src="data:image/png;base64,` + strings.Repeat("A", 200<<10) + `">`
+	start := time.Now()
+	htmlTruncate(image, 80)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("wrapping took %v", d)
+	}
+}

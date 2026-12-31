@@ -3,8 +3,11 @@ package feed
 import (
 	"database/sql"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/bmoneill/sreader/config"
 	"github.com/mmcdole/gofeed"
@@ -128,6 +131,21 @@ func TestUpdateKeepsReadState(t *testing.T) {
 	e := entries(t, 1)[0]
 	if e.ID != id || !e.Read || e.Title != "new" || e.URL != "http://example.com/new" {
 		t.Errorf("got %+v", *e)
+	}
+}
+
+// Entries without a date are listed in feed order, and newer ones first
+func TestUndatedOrder(t *testing.T) {
+	setup(t)
+	items := `<item><title>b</title><guid>b</guid></item><item><title>c</title><guid>c</guid></item>`
+	addItems(t, items)
+	time.Sleep(10 * time.Millisecond)
+	addItems(t, `<item><title>a</title><guid>a</guid></item>`+items)
+
+	for i, want := range []string{"a", "b", "c"} {
+		if got := entries(t, 3)[i].Title; got != want {
+			t.Errorf("entry %d is %q, want %q", i, got, want)
+		}
 	}
 }
 
@@ -307,4 +325,226 @@ func TestInitDBFails(t *testing.T) {
 		t.Error("expected an error")
 	}
 	CloseDB()
+}
+
+// A link is not mistaken for a GUID
+func TestLinkEqualsGUID(t *testing.T) {
+	const a = `<item><title>a</title><guid>http://example.com/a</guid><link>http://example.com/other</link></item>`
+	for name, b := range map[string]string{
+		"with GUID":    `<item><title>b</title><guid>b</guid><link>http://example.com/a</link></item>`,
+		"without GUID": `<item><title>b</title><link>http://example.com/a</link></item>`,
+	} {
+		// The item with the GUID may still be in the feed, or not
+		for _, second := range []string{a + b, b} {
+			t.Run(name, func(t *testing.T) {
+				setup(t)
+				addItems(t, a)
+				if err := MarkRead(int(entries(t, 1)[0].ID)); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 2; i++ {
+					addItems(t, second)
+					for _, e := range entries(t, 2) {
+						if e.Read != (e.Title == "a") {
+							t.Errorf("wrong entry: %+v", *e)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// Items without a GUID are kept apart when the number of items sharing their link changes
+func TestLinkCountChanges(t *testing.T) {
+	item := func(title string) string {
+		return "<item><title>" + title + "</title><link>http://example.com/</link></item>"
+	}
+	setup(t)
+	for i, step := range []struct {
+		items string
+		want  int
+	}{
+		{item("v1"), 1},
+		{item("v2") + item("v1"), 2},
+		{item("v2"), 2},
+		{item("v3"), 3},
+		{item("v4") + item("v3"), 4},
+	} {
+		addItems(t, step.items)
+		titles := map[string]bool{}
+		for _, e := range entries(t, step.want) {
+			titles[e.Title] = true
+		}
+		if len(titles) != step.want {
+			t.Errorf("step %d: titles are %v", i, titles)
+		}
+	}
+}
+
+// An item with a link of its own stays the same entry when it changes
+func TestRetitled(t *testing.T) {
+	setup(t)
+	addItems(t, `<item><title>old</title><link>http://example.com/a</link></item>`)
+	id := entries(t, 1)[0].ID
+	addItems(t, `<item><title>new</title><link>http://example.com/a</link></item>`)
+	if e := entries(t, 1)[0]; e.ID != id || e.Title != "new" {
+		t.Errorf("got %+v", *e)
+	}
+}
+
+// Older versions stored the link or a hash as the GUID of items without one
+func TestUpgradeFromLinkGUIDs(t *testing.T) {
+	const link = "http://example.com/a"
+	item := func(title string) string {
+		return "<item><title>" + title + "</title><link>" + link + "</link></item>"
+	}
+	hash := func(title string) string {
+		return getHash(&gofeed.Item{Title: title, Link: link})
+	}
+	for name, test := range map[string]struct {
+		guids  map[string]string // title to stored GUID
+		items  string
+		unread []string
+	}{
+		"unchanged":     {map[string]string{"v1": link}, item("v1"), nil},
+		"retitled":      {map[string]string{"v1": link}, item("v2"), nil},
+		"now shared":    {map[string]string{"v1": link}, item("v2") + item("v1"), []string{"v2"}},
+		"now unique":    {map[string]string{"v1": hash("v1"), "v2": hash("v2")}, item("v2"), nil},
+		"other is left": {map[string]string{"v1": hash("v1"), "v2": hash("v2")}, item("v3"), []string{"v3"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup(t)
+			addItems(t, "")
+			for title, guid := range test.guids {
+				_, err := conn.Exec("INSERT INTO entries (feed_id, guid, url, title, date_published, read) VALUES (1, ?, ?, ?, '2026-01-01T00:00:00Z', 1)",
+					guid, link, title)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			addItems(t, test.items)
+
+			want := len(test.guids) + len(test.unread)
+			var unread []string
+			for _, e := range entries(t, want) {
+				if !e.Read {
+					unread = append(unread, e.Title)
+				}
+			}
+			if fmt.Sprint(unread) != fmt.Sprint(test.unread) {
+				t.Errorf("unread entries are %v, want %v", unread, test.unread)
+			}
+		})
+	}
+}
+
+// Another connection writing delays a sync rather than failing it
+func TestSyncWhileWriting(t *testing.T) {
+	setup(t)
+	addItems(t, `<item><title>a</title><guid>1</guid></item>`)
+
+	other, err := sql.Open("sqlite3", config.Config.DBFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("UPDATE entries SET read = 1"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		done <- tx.Commit()
+	}()
+
+	addItems(t, `<item><title>b</title><guid>2</guid></item>`)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	entries(t, 2)
+}
+
+func TestRelativeAndPermalinks(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle("/feed", http.RedirectHandler("/blog/atom.xml", http.StatusMovedPermanently))
+	mux.HandleFunc("/blog/atom.xml", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<feed xmlns="http://www.w3.org/2005/Atom"><title>t</title>
+			<entry><title>relative</title><id>1</id><link href="posts/1"/></entry>
+			<entry><title>rooted</title><id>2</id><link href="/posts/2"/></entry></feed>`)
+	})
+	mux.HandleFunc("/rss", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, rss(`<item><title>permalink</title><guid>http://example.com/p</guid></item>
+			<item><title>explicit</title><guid isPermaLink="true">https://example.com/q</guid></item>
+			<item><title>not a permalink</title><guid isPermaLink="false">http://example.com/id</guid></item>
+			<item><title>not a URL</title><guid>123</guid></item>
+			<item><title>both</title><guid>http://example.com/g</guid><link>http://example.com/l</link></item>`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	setup(t, server.URL+"/feed", server.URL+"/rss")
+	if err := Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]string{}
+	for _, f := range GetFeeds() {
+		for _, e := range f.Entries {
+			got[e.Title] = e.URL
+		}
+	}
+	for title, want := range map[string]string{
+		"relative":        server.URL + "/blog/posts/1",
+		"rooted":          server.URL + "/posts/2",
+		"permalink":       "http://example.com/p",
+		"explicit":        "https://example.com/q",
+		"not a permalink": "",
+		"not a URL":       "",
+		"both":            "http://example.com/l",
+	} {
+		if got[title] != want {
+			t.Errorf("URL of %q is %q, want %q", title, got[title], want)
+		}
+	}
+}
+
+// Resolving a link does not make an entry stored by an older version a new one
+func TestUpgradeRelativeLink(t *testing.T) {
+	setup(t)
+	addItems(t, "")
+	_, err := conn.Exec("INSERT INTO entries (feed_id, guid, url, title, date_published) VALUES (1, '/a', '/a', 'a', '')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addItems(t, `<item><title>a</title><link>/a</link></item>`)
+	if e := entries(t, 1)[0]; e.URL != "http://example.com/a" {
+		t.Errorf("URL = %q", e.URL)
+	}
+}
+
+// Upgrading makes the next sync fetch feeds in full, once
+func TestUpgradeClearsValidators(t *testing.T) {
+	setup(t)
+	if err := AddFeed(&gofeed.Feed{Link: testURL}, `"1"`, "then"); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func(want string) {
+		CloseDB()
+		if err := InitDB(); err != nil {
+			t.Fatal("InitDB:", err)
+		}
+		if etag, _ := getValidators(testURL); etag != want {
+			t.Errorf("ETag = %q, want %q", etag, want)
+		}
+	}
+	reopen(`"1"`)
+	// As in the previous version
+	if _, err := conn.Exec("DROP INDEX entries_hash; ALTER TABLE entries DROP COLUMN hash"); err != nil {
+		t.Fatal(err)
+	}
+	reopen("")
 }

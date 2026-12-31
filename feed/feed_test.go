@@ -45,13 +45,19 @@ func TestFormatHTMLString(t *testing.T) {
 		{"&amp;&#27;#27;[31m", " [31m"},
 		{"&amp;&amp;#27;#27;[31m", "& #27;[31m"},
 		{"&amp;#8364;&amp;#10;", "&#8364;&#10;"},
+		{"&amp;#7", " "},
+		{"a &amp;#8 b &amp;#x7", "a   b  "},
+		{"&amp;#7x", " x"},
 	}
 	for _, test := range tests {
 		got := formatHTMLString(test.in)
 		if got != test.want {
 			t.Errorf("formatHTMLString(%q) = %q, want %q", test.in, got, test.want)
 		}
-		// The UI unescapes entries once more
+		// The UI unescapes entries once more, possibly with text following them
+		if ui := html.UnescapeString(got + " text"); removeControl(ui) != ui {
+			t.Errorf("formatHTMLString(%q) unescapes to %q", test.in, ui)
+		}
 		if ui := html.UnescapeString(got); removeControl(ui) != ui {
 			t.Errorf("formatHTMLString(%q) unescapes to %q", test.in, ui)
 		}
