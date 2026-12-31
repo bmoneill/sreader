@@ -1,0 +1,21 @@
+version: "2"
+
+linters:
+  default: standard
+  settings:
+    errcheck:
+      exclude-functions:
+        # Rollback after a successful Commit always returns an error.
+        - (*database/sql.Tx).Rollback
+  exclusions:
+    presets:
+      # Unchecked Close, Remove and fmt.Fprint* calls.
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
