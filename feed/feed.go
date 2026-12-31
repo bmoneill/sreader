@@ -22,6 +22,7 @@ import (
 
 	"github.com/bmoneill/sreader/config"
 	"github.com/mmcdole/gofeed"
+	rssparser "github.com/mmcdole/gofeed/rss"
 )
 
 // Result of fetching a single feed
@@ -35,6 +36,9 @@ type syncResult struct {
 
 const maxConcurrentRequests = 16
 
+// Key in gofeed.Item.Custom for the GUID of an RSS item, if it is a link
+const permalinkKey = "permalink"
+
 // Largest feed to accept, in bytes after decompression
 var maxFeedSize int64 = 32 << 20
 
@@ -43,6 +47,35 @@ var client = &http.Client{Timeout: 30 * time.Second}
 
 // Matches numeric character references (e.g. "&#27;")
 var charRefRegex = regexp.MustCompile(`&#([0-9]+|[xX][0-9a-fA-F]+);?`)
+
+// Translates RSS feeds like gofeed does, but also keeps GUIDs that are permalinks
+type rssTranslator struct {
+	gofeed.DefaultRSSTranslator
+}
+
+func (t *rssTranslator) Translate(source any) (*gofeed.Feed, error) {
+	feed, err := t.DefaultRSSTranslator.Translate(source)
+	if err != nil {
+		return nil, err
+	}
+
+	// The items are translated one to one
+	for i, item := range source.(*rssparser.Feed).Items {
+		// GUIDs are permalinks unless stated otherwise
+		if item.GUID == nil || strings.EqualFold(item.GUID.IsPermalink, "false") {
+			continue
+		}
+		u, err := url.Parse(item.GUID.Value)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		if feed.Items[i].Custom == nil {
+			feed.Items[i].Custom = map[string]string{}
+		}
+		feed.Items[i].Custom[permalinkKey] = removeControl(item.GUID.Value)
+	}
+	return feed, nil
+}
 
 // Open URL in web browser. Returns when the browser exits.
 func OpenInBrowser(url string, browser string) error {
@@ -145,7 +178,9 @@ func formatHTMLString(s string) string {
 func stripControl(s string) string {
 	s = removeControl(s)
 	return charRefRegex.ReplaceAllStringFunc(s, func(ref string) string {
-		if removeControl(html.UnescapeString(ref)) == "" {
+		// html.UnescapeString ignores short references without a semicolon, such as "&#7",
+		// unless more text follows them
+		if removeControl(html.UnescapeString(strings.TrimSuffix(ref, ";")+";")) == "" {
 			return " "
 		}
 		return ref
@@ -171,7 +206,9 @@ func loadRSSFeed(url string, body io.Reader) (feed *gofeed.Feed, err error) {
 		}
 	}()
 
-	feed, err = gofeed.NewParser().Parse(body)
+	parser := gofeed.NewParser()
+	parser.RSSTranslator = &rssTranslator{}
+	feed, err = parser.Parse(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse feed (possibly wrong URL or badly formatted XML?): %w", err)
 	}
@@ -182,6 +219,8 @@ func loadRSSFeed(url string, body io.Reader) (feed *gofeed.Feed, err error) {
 
 	// Set feed link to the URL used to fetch it
 	feed.Link = url
+	// Relative links are resolved against this
+	feed.FeedLink = url
 
 	for _, item := range feed.Items {
 		item.Title = formatHTMLString(item.Title)
@@ -236,6 +275,10 @@ func syncWorker(ctx context.Context, res *syncResult, slots chan struct{}, wg *s
 			return
 		}
 		res.feed, res.err = loadRSSFeed(res.url, bytes.NewReader(body))
+		if res.feed != nil {
+			// The URL after any redirects
+			res.feed.FeedLink = resp.Request.URL.String()
+		}
 	case http.StatusNotModified:
 		log.Println("Feed not modified:", res.url)
 	default:
