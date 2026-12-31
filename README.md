@@ -4,6 +4,9 @@
     <a href="https://github.com/bmoneill/sreader/actions/workflows/go.yml">
       <img src="https://github.com/bmoneill/sreader/actions/workflows/go.yml/badge.svg?branch=main" alt="CI Status" />
     </a>
+    <a href="https://coveralls.io/github/bmoneill/sreader?branch=main">
+      <img src="https://coveralls.io/repos/github/bmoneill/sreader/badge.svg?branch=main" alt="Coverage Status" />
+    </a>
     <a href="https://github.com/bmoneill/sreader/security/dependabot">
       <img src="https://img.shields.io/badge/dependabot-active-brightgreen?style=flat-square&logo=dependabot" alt="Dependabot Active" />
     </a>
